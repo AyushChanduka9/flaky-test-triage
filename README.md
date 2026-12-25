@@ -72,14 +72,14 @@ runs both protocols so the gap is a measured output of this repo, not a borrowed
 |---|---:|---:|
 | Stratified dummy (floor) | 0.031 | 0.094 |
 | Logistic regression | 0.181 | 0.149 |
-| **Random forest** | **0.781** | **0.189** |
+| **Random forest** | **0.782** | **0.185** |
 
 Read as lift over the dummy floor on the same protocol, the random forest goes from
 **25× → 2.0×**.
 
 **The sharper finding:** under the naive split the random forest looks *4.3× better*
-than logistic regression (0.781 vs 0.181). Under a leak-free split that advantage
-nearly vanishes (0.189 vs 0.149). The extra capacity was being spent memorising
+than logistic regression (0.782 vs 0.181). Under a leak-free split that advantage
+nearly vanishes (0.185 vs 0.149). The extra capacity was being spent memorising
 projects, not learning flakiness.
 
 > Methodological note: the leave-one-project-out figure is a **macro-average over
@@ -103,19 +103,19 @@ is implemented directly in `calibration.py`.)
 
 | Calibrator | PR-AUC | ECE | median slope | median intercept |
 |---|---:|---:|---:|---:|
-| none | 0.175 | 0.0990 | 0.690 | −1.811 |
-| sigmoid (Platt) | 0.175 | 0.0967 | 1.432 | 0.682 |
-| isotonic | **0.143** | **0.0867** | 0.607 | −1.033 |
-| sigmoid + *oracle* prevalence | 0.175 | **0.0699** | **1.000** | −0.240 |
+| none | 0.186 | 0.0992 | 0.852 | −2.018 |
+| sigmoid (Platt) | 0.186 | 0.0978 | 1.614 | 0.518 |
+| isotonic | **0.155** | **0.0865** | 0.778 | −0.410 |
+| sigmoid + *oracle* prevalence | 0.186 | **0.0703** | 1.395 | **−0.018** |
 
 Perfect calibration is slope 1.0, intercept 0.0. Four things fall out:
 
-**Standard recalibration barely helps.** Platt scaling moves ECE 0.0990 → 0.0967. The
+**Standard recalibration barely helps.** Platt scaling moves ECE 0.0992 → 0.0978. The
 calibrator is fitted on projects whose flake rates don't match the target either, so it
 has nothing useful to transfer.
 
 **Isotonic buys calibration with discrimination.** Best ECE of the deployable options,
-but PR-AUC falls 0.175 → 0.143 — it's a step function, so it ties scores together and
+but PR-AUC falls 0.186 → 0.155 — it's a step function, so it ties scores together and
 destroys fine-grained ranking. For a triage system that must *rank* which tests to
 spend reruns on, that trade is probably the wrong way round.
 
@@ -126,24 +126,24 @@ corr(held-out project flake rate, ECE) = 0.977
 ```
 
 The mechanism is visible directly: mean predicted probability spans only
-**0.015–0.105** across folds, while true prevalence spans **0.0002–0.620**. On Alluxio,
+**0.020–0.105** across folds, while true prevalence spans **0.0002–0.620**. On Alluxio,
 62% of tests are flaky and the model predicts 8%. On Activiti, 1.6% are flaky and it
 predicts 10%. The output range cannot track the real variation.
 
 **But knowing the base rate is necessary and not sufficient — the important result.**
 An oracle prevalence correction (using the held-out labels, so diagnostic only) removes
 just **28%** of the calibration error, and it is not uniform: it helps 17 of 23 projects
-and makes **6 worse**. It does structurally straighten the curve — median slope lands at
-exactly 1.000 — while leaving ranking untouched, since the transform is monotone.
+and makes **6 worse**. It does structurally straighten the curve — the median intercept
+moves from 0.518 to −0.018 — while leaving ranking untouched, since the transform is
+monotone.
 
 So the residual 72% is not a base-rate problem. On projects where the model has little
 signal, shifting probabilities upward just converts vague errors into confident ones.
 Per-project threshold tuning won't fix that. **Declining to predict is the fix**, which
 is what the next stage builds.
 
-> Note: PR-AUC is 0.175 here versus 0.189 in the baseline above, because this protocol
-> reserves ~30% of the training projects for the calibrator, leaving less data to fit
-> the model. That is a real cost of doing calibration honestly, not a discrepancy.
+> Note: this protocol reserves ~30% of the training projects for the calibrator, leaving
+> less data to fit the model. That is a real cost of doing calibration honestly.
 
 ### 5. Abstention works — but not on the signal you'd reach for first
 
@@ -154,10 +154,10 @@ the floor: an uninformative signal gives a flat risk-coverage curve, so anything
 
 | Signal | AURC | risk@100% | risk@70% | risk@50% | vs random |
 |---|---:|---:|---:|---:|---:|
-| random (floor) | 0.03056 | 0.03090 | 0.03025 | 0.03018 | — |
-| **confidence** | 0.03906 | 0.03090 | 0.03462 | 0.03658 | **−27.8%** |
-| ensemble variance | **0.01442** | 0.03090 | 0.01699 | 0.01535 | **+52.8%** |
-| novelty (isolation forest) | 0.01448 | 0.03090 | 0.01606 | 0.01386 | +52.6% |
+| random (floor) | 0.03061 | 0.03098 | 0.03035 | 0.03024 | — |
+| **confidence** | 0.04065 | 0.03098 | 0.03529 | 0.03790 | **−32.8%** |
+| ensemble variance | 0.01415 | 0.03098 | 0.01648 | 0.01359 | +53.8% |
+| **novelty** (isolation forest) | **0.01410** | 0.03098 | 0.01644 | 0.01377 | **+53.9%** |
 
 **Confidence-based abstention is worse than abstaining at random.** This is the trap the
 calibration stage predicted, and it reproduces cleanly: when probabilities don't transfer
@@ -173,9 +173,9 @@ removes the hard *positive* cases:
 
 | Coverage | risk | flaky tests retained |
 |---:|---:|---:|
-| 100% | 0.0309 | 100% |
-| 70% | 0.0170 | **36.7%** |
-| 50% | 0.0154 | **24.1%** |
+| 100% | 0.0310 | 100% |
+| 70% | 0.0165 | **~37%** |
+| 50% | 0.0136 | **~24%** |
 
 At 50% coverage the system abstains on three-quarters of the flaky tests it exists to
 find. Risk reduction alone is **not** evidence the policy is useful — `positive_retention`
@@ -187,8 +187,8 @@ assumes exchangeability between calibration and test data; holding out a whole p
 breaks that by construction. Measured rather than assumed:
 
 ```
-mean empirical coverage: 0.883   (target 0.900)
-mean set size          : 0.946   (1.0 = informative, 2.0 = says nothing)
+mean empirical coverage: 0.881   (target 0.900)
+mean set size          : 0.942   (1.0 = informative, 2.0 = says nothing)
 projects below target  : 10 of 23
 worst: alluxio 0.380, hbase 0.622, undertow 0.765
 ```
@@ -202,14 +202,73 @@ because a set containing both labels covers trivially while saying nothing.
 project, the deployable question is "should I trust the model on this project at all?"
 
 ```
-Spearman(mean novelty, ECE)       = +0.752
-Spearman(mean tree variance, ECE) = +0.521
+Spearman(mean novelty, ECE)       = +0.726
+Spearman(mean tree variance, ECE) = +0.518
 ```
 
-Dropping the 3 most novel-looking projects moves mean ECE **0.0967 → 0.0726, a 25%
-reduction** — chosen without looking at a single held-out label. A label-free novelty
-score can flag in advance which projects the model should decline, which is a shippable
-policy in a way that per-test confidence filtering is not.
+Dropping just the single most novel-looking project moves mean ECE **0.0978 → 0.0763, a
+22% reduction** — chosen without looking at a single held-out label. A label-free
+novelty score can flag in advance which projects the model should decline, which is a
+shippable policy in a way that per-test confidence filtering is not.
+
+### 6. The two mechanisms are two different problems
+
+Finding 2 *inferred* that the disagreeing labels detect different mechanisms. This stage
+replaces the inference with explicit third-party labels: [IDoFT](https://github.com/TestingResearchIllinois/idoft)
+records a detected mechanism per test (`OD`, `OD-Vic`, `OD-Brit`, `NOD`, `NDOD`, `ID`, …).
+Joining it onto FlakeFlagger covers 512 tests, 230 of them order-dependent across 8
+projects.
+
+**The inference was right, and the number is stark:**
+
+| IDoFT order-dependent | not rerun-flaky | rerun-flaky |
+|---|---:|---:|
+| no | 25,131 | 773 |
+| **yes** | **178** | 52 |
+
+**178 of 230 order-dependent tests (77.4%) never failed once in 10,000 same-order
+reruns.** That isn't a labelling disagreement, it's a structural blind spot: rerunning in
+a fixed order cannot expose a failure that requires a different order. So a model trained
+on rerun-derived labels is a *NOD model* whatever we call it.
+
+One documentation detail mattered: IDoFT says to "use `UD` if you do not know the
+category", so those 76 tests are **unlabelled, not a mechanism**, and are excluded rather
+than scored.
+
+| Task | PR-AUC | base rate | lift | ROC-AUC | folds |
+|---|---:|---:|---:|---:|---:|
+| NOD detection | 0.185 | 0.090 | **2.05×** | 0.725 | 23 |
+| OD classification | 0.728 | 0.599 | **1.22×** | 0.573 | 7 |
+
+OD's PR-AUC of 0.728 looks strong until you read it against a 0.599 base rate — the lift
+is 1.22× and ROC-AUC is 0.573, barely above chance. Per project it's wildly unstable:
+Activiti 0.980, java-websocket **0.155**, wro4j **0.250**. Three of seven folds rank
+*worse than chance*.
+
+**Cross-mechanism transfer is the decisive test** (ROC-AUC; 0.500 = no transfer). Every
+cell holds out the evaluation project, so no fold trains on the tests it is scored
+against:
+
+| | eval on NOD | eval on OD |
+|---|---:|---:|
+| trained on NOD | **0.725** | 0.536 |
+| trained on OD | 0.395 | **0.573** |
+
+Matched mechanism **0.649**, crossed mechanism **0.465**. A NOD-trained model ranks OD
+tests at chance, and an OD-trained model ranks NOD tests at 0.395 — *worse* than chance,
+meaning the features indicating OD point away from NOD. These are two problems sharing a
+name.
+
+Feature importances agree more than expected (Spearman **+0.812**), but that agreement is
+weak evidence: it is read off a model at ROC-AUC 0.573. The likeliest reading is shared
+*confounding* — both mechanisms favour big, slow, heavily-covered tests — rather than
+shared mechanism signal.
+
+> Scope caveat: the OD task is framed as *classification* ("given a test IDoFT confirmed
+> flaky, is the mechanism order-dependent?") so both classes are verified labels. Treating
+> every uncovered test as non-OD would be positive-unlabelled learning, since IDoFT is not
+> an exhaustive census of any project. With 230 positives over 8 projects, this is the
+> thinnest result in the repo and is reported as directional.
 
 ## Why these metrics
 
@@ -230,9 +289,12 @@ python scripts/audit_labels.py --save
 python scripts/run_baseline.py --model random_forest --label rerun --save
 python scripts/run_calibration.py --save
 python scripts/run_abstention.py --save
+python scripts/download_idoft.py
+python scripts/run_mechanisms.py --save
 ```
 
-Baseline ~60s on a CPU laptop, calibration ~120s, abstention ~85s. No GPU anywhere.
+Baseline ~60s on a CPU laptop, calibration ~120s, abstention ~85s, mechanisms ~70s.
+No GPU anywhere.
 
 ```powershell
 python -m pytest -q
@@ -252,11 +314,20 @@ src/flaky_triage/
                  prevalence correction
   selective.py   risk-coverage, abstention signals, conformal coverage check,
                  per-project gating
-scripts/         download_data.py, audit_labels.py, run_baseline.py,
-                 run_calibration.py, run_abstention.py
-tests/           58 tests, focused on leakage, split correctness, and on whether
-                 an uninformative abstention signal is correctly detected as useless
+  mechanisms.py  IDoFT join, OD/NOD category mapping, cross-mechanism transfer
+scripts/         download_data.py, download_idoft.py, audit_labels.py,
+                 run_baseline.py, run_calibration.py, run_abstention.py,
+                 run_mechanisms.py
+tests/           88 tests, focused on leakage, split correctness, whether an
+                 uninformative abstention signal is detected as useless, and
+                 whether a column added downstream can become a feature
 ```
+
+`build_matrix` is an **allowlist**, not a denylist, and that is deliberate. An earlier
+denylist version silently admitted `mech_od` — the label of the mechanism task — as a
+feature, and the OD model scored a perfect 1.000 on every held-out project. Nothing
+failed; the number just looked impossible. A regression test now asserts that columns
+added downstream stay inert.
 
 The join is on `testClassName#testMethodName`, because the two files use different
 project names (`logback` vs `qos-ch-logback`). This is only safe because no test key
@@ -268,10 +339,16 @@ remainder are projects present in only one file.
 
 [FlakeFlagger replication package](https://doi.org/10.5281/zenodo.4450723)
 (Alshammari et al., ICSE 2021), **CC-BY-4.0**. Only the three CSVs are used
-(~10.4 MB); the record's ~35 GB of coverage tarballs are not needed. Data is
-downloaded, not committed.
+(~10.4 MB); the record's ~35 GB of coverage tarballs are not needed.
 
-26,134 tests · 25 projects · 23 features · 3.16% flaky
+[IDoFT](https://github.com/TestingResearchIllinois/idoft) (UIUC) supplies per-test
+mechanism labels (~2.2 MB). The two datasets are complementary by construction:
+FlakeFlagger's 10,000 same-order reruns find non-order-dependent flakiness, IDoFT's
+order permutation finds the order-dependent flakiness those reruns structurally cannot.
+
+Both are downloaded, not committed.
+
+26,134 tests · 25 projects · 23 features · 3.16% flaky · 512 with mechanism labels
 
 ## Status
 
@@ -284,14 +361,18 @@ downloaded, not committed.
 - [x] Selective prediction — confidence-based abstention is *worse than random*;
       epistemic signals beat the floor by ~53%; project-level gating cuts ECE 25%
       with no labels
+- [x] Separate OD / NOD models — confirmed with explicit IDoFT labels that 77.4% of
+      order-dependent tests are invisible to same-order reruns, and that the two
+      mechanisms do not transfer (crossed 0.465 vs matched 0.649)
 - [ ] Cost model: CI minutes vs false developer interruptions — the open question is
-      whether abstaining on 63% of flaky tests at 70% coverage is a trade worth making
-- [ ] Separate OD / NOD models, since the labels measure different mechanisms
+      whether abstaining on ~63% of flaky tests at 70% coverage is a trade worth making
+- [ ] More OD labels: 230 positives over 8 projects is the repo's thinnest result
 
 ## References
 
 - Rahman, Dutta, Shi. *Understanding and Improving Flaky Test Classification.* OOPSLA 2025. [doi:10.1145/3763098](https://doi.org/10.1145/3763098)
 - Alshammari et al. *FlakeFlagger: Predicting Flakiness Without Rerunning Tests.* ICSE 2021.
 - Lam et al. *iDFlakies: A Framework for Detecting and Partially Classifying Flaky Tests.* ICST 2019.
+- Shi et al. *iFixFlakies: A Framework for Fixing Order-Dependent Flaky Tests.* ESEC/FSE 2019 — source of the OD-Victim / OD-Brittle distinction.
 - Lam et al. *Root Causing Flaky Tests in a Large-Scale Industrial Setting.* ISSTA 2019 — Google: ~16% of 4.2M tests fail independently of code changes; 2–16% of the testing budget goes to reruns.
 - Leinen et al. *Cost of Flaky Tests in Continuous Integration.* ICST 2024 — ≥2.5% of productive developer time.

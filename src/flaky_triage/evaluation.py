@@ -47,9 +47,15 @@ def leave_one_project_out(
 ) -> Iterator[tuple[np.ndarray, np.ndarray, str]]:
     """Yield ``(train_idx, test_idx, held_out_project)`` per project.
 
-    Projects with fewer than ``min_positives`` positive examples are skipped:
-    average precision is undefined without a positive, and reporting a score for
-    a fold that contains none would be meaningless rather than merely noisy.
+    A fold is skipped when it cannot be scored:
+
+    * fewer than ``min_positives`` positives in the test fold -- average
+      precision is undefined without a positive;
+    * no positives in the training fold -- nothing to learn;
+    * a test fold that is **entirely positive** -- ranking is undefined with one
+      class, ROC-AUC is NaN, and average precision is a trivial 1.0. Including
+      such a fold silently inflates the mean, which it did for the
+      order-dependent task until this check was added.
     """
     projects = np.asarray(projects)
     y = np.asarray(y)
@@ -57,8 +63,12 @@ def leave_one_project_out(
     for project in sorted(set(projects)):
         test_mask = projects == project
         train_mask = ~test_mask
-        if y[test_mask].sum() < min_positives:
-            log.debug("skipping %s: %d positives", project, int(y[test_mask].sum()))
+        n_pos = int(y[test_mask].sum())
+        if n_pos < min_positives:
+            log.debug("skipping %s: %d positives", project, n_pos)
+            continue
+        if n_pos == int(test_mask.sum()):
+            log.debug("skipping %s: test fold is entirely positive", project)
             continue
         if y[train_mask].sum() < min_positives:
             log.debug("skipping %s: training fold has no positives", project)

@@ -17,29 +17,29 @@ from flaky_triage.evaluation import (
     recall_at_k,
     score_fold,
 )
-from flaky_triage.features import build_matrix
+from flaky_triage.features import ALL_FEATURES, build_matrix
 from flaky_triage.labels import attach_labels, audit_labels, rerun_detection_curve
 
 
 @pytest.fixture
 def frame() -> pd.DataFrame:
-    """A tiny stand-in with the same column contract as the real join."""
-    return pd.DataFrame(
-        {
-            "project": ["a", "a", "b", "b", "c", "c"],
-            "testClassName": list("TUVWXY"),
-            "testMethodName": ["m"] * 6,
-            "test_key": [f"{c.lower()}#m" for c in "TUVWXY"],
-            "flaky": [1, 0, 0, 0, 1, 0],
-            "flaky_source": ["IDFlakies", None, None, None, "DeFlaker", None],
-            "IsFlaky": [0, 1, 1, 0, 1, 0],
-            "FirstFailingRunID": [-1, 3, 250, -1, 7000, -1],
-            "testLength": [10, 20, 30, 40, 50, 60],
-            "numAsserts": [1, 2, 3, 4, 5, 6],
-            "ExecutionTime": [0.1, 0.2, 0.3, 0.4, 0.5, 0.6],
-            "constant_col": [1, 1, 1, 1, 1, 1],
-        }
-    )
+    """A tiny stand-in carrying every declared feature, as the real join does."""
+    n = 6
+    data: dict[str, object] = {
+        "project": ["a", "a", "b", "b", "c", "c"],
+        "testClassName": list("TUVWXY"),
+        "testMethodName": ["m"] * n,
+        "test_key": [f"{c.lower()}#m" for c in "TUVWXY"],
+        "flaky": [1, 0, 0, 0, 1, 0],
+        "flaky_source": ["IDFlakies", None, None, None, "DeFlaker", None],
+        "IsFlaky": [0, 1, 1, 0, 1, 0],
+        "FirstFailingRunID": [-1, 3, 250, -1, 7000, -1],
+    }
+    for i, column in enumerate(ALL_FEATURES):
+        # Vary each feature so none is dropped as constant.
+        data[column] = [(i + 1) * (j + 1) for j in range(n)]
+    data["test-run-war"] = [1] * n          # one deliberately constant feature
+    return pd.DataFrame(data)
 
 
 # ---------------------------------------------------------------- labels
@@ -91,12 +91,38 @@ def test_build_matrix_excludes_labels_and_identifiers(frame):
 
 def test_build_matrix_drops_constant_columns(frame):
     X = build_matrix(attach_labels(frame))
-    assert "constant_col" not in X.columns
+    assert "test-run-war" not in X.columns
 
 
 def test_build_matrix_rejects_unknown_group(frame):
     with pytest.raises(ValueError, match="unknown feature groups"):
         build_matrix(attach_labels(frame), groups=("nope",))
+
+
+def test_build_matrix_ignores_columns_added_downstream(frame):
+    """Regression: an added column must never become a feature.
+
+    A denylist-based build_matrix once admitted `mech_od` -- the label of the
+    mechanism task -- as a feature, which produced a perfect 1.000 on every
+    held-out project. An allowlist makes new columns inert by default.
+    """
+    base = build_matrix(attach_labels(frame))
+
+    polluted = attach_labels(frame)
+    polluted["mech_od"] = [1, 0, 1, 0, 1, 0]
+    polluted["idoft_covered"] = True
+    polluted["some_future_column"] = range(len(polluted))
+
+    after = build_matrix(polluted)
+    assert list(after.columns) == list(base.columns)
+    assert not {"mech_od", "idoft_covered", "some_future_column"} & set(after.columns)
+
+
+def test_build_matrix_fails_loudly_on_missing_features(frame):
+    """Better to raise than to quietly train on whatever happens to be present."""
+    truncated = attach_labels(frame).drop(columns=["ExecutionTime"])
+    with pytest.raises(ValueError, match="missing feature columns"):
+        build_matrix(truncated)
 
 
 # ----------------------------------------------------------------- splits
@@ -117,11 +143,23 @@ def test_lopo_skips_projects_with_no_positives():
     'c' carries positives so the remaining training folds stay valid; otherwise
     every fold would be skipped for lack of training positives instead.
     """
-    projects = np.array(["a", "a", "b", "b", "c", "c"])
-    y = np.array([1, 0, 0, 0, 1, 1])          # b has no positives
+    projects = np.array(["a", "a", "b", "b", "c", "c", "c"])
+    y = np.array([1, 0, 0, 0, 1, 1, 0])       # b has no positives
     held_out = [held for _, _, held in leave_one_project_out(projects, y)]
     assert held_out == ["a", "c"]
     assert "b" not in held_out
+
+
+def test_lopo_skips_an_entirely_positive_fold():
+    """Ranking is undefined with one class; AP would be a trivial 1.0.
+
+    Regression: an all-positive project inflated the order-dependent task's mean
+    average precision before this was skipped.
+    """
+    projects = np.array(["a", "a", "b", "b"])
+    y = np.array([1, 0, 1, 1])                # b is entirely positive
+    held_out = [held for _, _, held in leave_one_project_out(projects, y)]
+    assert held_out == ["a"]
 
 
 def test_lopo_skips_when_training_fold_has_no_positives():

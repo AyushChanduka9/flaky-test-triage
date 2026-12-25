@@ -9,9 +9,17 @@ The feature set ships with the dataset and falls into four groups:
 * **execution** -- execution time, project lines and classes covered.
 * **churn** -- h-index of modifications per covered line over 8 history windows.
 
-The only real trap is leakage: ``flaky_source`` and the various rerun counters
-describe the *outcome* and would hand the model the answer. :func:`build_matrix`
-drops them by name via the config allowlists rather than by position.
+The only real trap is leakage, and this module learned it the hard way. An earlier
+version selected "every numeric column that is not a known identifier or label",
+a denylist. When the mechanism stage later added ``mech_od`` to the frame, that
+column -- the label itself -- was silently admitted as a feature, and the OD model
+scored a perfect 1.000 on every held-out project. Nothing failed; the number just
+looked impossible.
+
+So :func:`build_matrix` is now an **allowlist**: only columns declared in
+:data:`FEATURE_GROUPS` are ever used. A new column added anywhere downstream is
+excluded by default rather than included by default. The denylist assertion is
+kept as a second line of defence, not the first.
 """
 
 from __future__ import annotations
@@ -53,26 +61,32 @@ FEATURE_GROUPS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: Every column this project is willing to treat as a feature.
+ALL_FEATURES: tuple[str, ...] = tuple(
+    c for group in FEATURE_GROUPS.values() for c in group
+)
+
+
 def build_matrix(
     frame: pd.DataFrame,
     *,
     groups: tuple[str, ...] | None = None,
 ) -> pd.DataFrame:
-    """Return the numeric feature matrix, with identifiers and labels excluded.
+    """Return the numeric feature matrix, built from an explicit allowlist.
 
     ``groups`` restricts to named feature groups (useful for ablations); by
-    default every non-identifier, non-label numeric column is used.
+    default every group in :data:`FEATURE_GROUPS` is used. Columns outside those
+    groups are never included, whatever else the frame happens to carry.
     """
-    if groups is not None:
-        unknown = set(groups) - set(FEATURE_GROUPS)
-        if unknown:
-            raise ValueError(f"unknown feature groups: {sorted(unknown)}")
-        wanted = [c for g in groups for c in FEATURE_GROUPS[g]]
-        missing = [c for c in wanted if c not in frame.columns]
-        if missing:
-            raise ValueError(f"missing feature columns: {missing}")
-    else:
-        wanted = [c for c in frame.columns if c not in ID_COLUMNS | LABEL_COLUMNS]
+    selected = tuple(FEATURE_GROUPS) if groups is None else groups
+    unknown = set(selected) - set(FEATURE_GROUPS)
+    if unknown:
+        raise ValueError(f"unknown feature groups: {sorted(unknown)}")
+
+    wanted = [c for g in selected for c in FEATURE_GROUPS[g]]
+    missing = [c for c in wanted if c not in frame.columns]
+    if missing:
+        raise ValueError(f"missing feature columns: {missing}")
 
     X = frame[wanted].apply(pd.to_numeric, errors="coerce")
 
