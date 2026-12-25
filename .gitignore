@@ -1,0 +1,24 @@
+# data is downloaded, not committed (CC-BY, ~10 MB, see scripts/download_data.py)
+data/raw/*
+!data/raw/.gitkeep
+*.part
+
+# generated outputs
+reports/*
+!reports/.gitkeep
+
+# python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.venv/
+venv/
+build/
+dist/
+
+# editors / os
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
